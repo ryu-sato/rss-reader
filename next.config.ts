@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
   // PrismaとlibSQLはNode.jsネイティブモジュールを使用するため、Edge Runtimeにバンドルさせない
   serverExternalPackages: ["@prisma/client", "@libsql/client", "libsql", "better-auth"],
   images: {
+    // 画像最適化 API (/_next/image) は使わないため無効化する
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: "https",
