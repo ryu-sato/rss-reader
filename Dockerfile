@@ -10,6 +10,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 # lockfileが解決した実際のlibsqlバージョンを記録（後続ステージのハードコード防止）
 RUN node -p "require('./node_modules/libsql/package.json').version" > .libsql-version
+RUN node -p "require('./node_modules/prisma/package.json').version" > .prisma-version
 
 # ---- Builder ----
 FROM base AS builder
@@ -33,7 +34,10 @@ RUN npm install libsql@$(cat .libsql-version)
 # ---- Prisma CLI (pnpmの仮想ストア問題を回避するためnpmでフラットインストール) ----
 FROM node:24 AS prisma-cli
 WORKDIR /prisma-cli
-RUN npm install prisma @prisma/engines
+COPY --from=deps /app/.prisma-version .
+RUN npm install prisma@$(cat .prisma-version) @prisma/engines@$(cat .prisma-version)
+# entrypoint.js が実行する CLI が無いイメージは公開しない
+RUN test -f node_modules/prisma/build/index.js
 # dotenv不要のprisma設定ファイルをprisma-cli/に配置 (prisma/configはここのnode_modulesから解決)
 COPY docker/prisma.config.mjs ./prisma.config.mjs
 
