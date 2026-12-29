@@ -7,5 +7,5 @@ allowBuilds:
 
 overrides:
   postcss: 8.5.25
-  sharp: 0.35.3
+  sharp: 0.35.6
   vite: 8.1.5
