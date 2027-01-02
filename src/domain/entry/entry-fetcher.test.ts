@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fetchEntries } from './entry-fetcher'
+import { safeFetch } from '@/domain/shared/safe-fetch'
+
+vi.mock('@/domain/shared/safe-fetch')
 
 // RSS with items including content:encoded
 const RSS_WITH_ITEMS = `<?xml version="1.0" encoding="UTF-8"?>
@@ -50,14 +53,11 @@ const RSS_EMPTY_TITLE = `<?xml version="1.0" encoding="UTF-8"?>
 </rss>`
 
 function mockFetchOk(body: string) {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-    ok: true,
-    text: () => Promise.resolve(body),
-  }))
+  vi.mocked(safeFetch).mockResolvedValue({ ok: true, status: 200, text: body })
 }
 
 beforeEach(() => {
-  vi.restoreAllMocks()
+  vi.resetAllMocks()
 })
 
 describe('fetchEntries', () => {
@@ -128,12 +128,12 @@ describe('fetchEntries', () => {
   })
 
   it('throws on network error', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')))
+    vi.mocked(safeFetch).mockRejectedValue(new Error('Network error'))
     await expect(fetchEntries('https://example.com/feed.xml')).rejects.toThrow()
   })
 
   it('throws on non-ok HTTP response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    vi.mocked(safeFetch).mockResolvedValue({ ok: false, status: 404, text: '' })
     await expect(fetchEntries('https://example.com/feed.xml')).rejects.toThrow()
   })
 
@@ -147,5 +147,18 @@ describe('fetchEntries', () => {
     mockFetchOk(RSS_NO_ITEMS)
     const entries = await fetchEntries('https://example.com/feed.xml')
     expect(entries).toHaveLength(0)
+  })
+
+  it('keeps only the newest items of a very long feed', async () => {
+    const items = Array.from({ length: 1200 }, (_, i) => {
+      const date = new Date(Date.UTC(2026, 0, 1, 0, i)).toUTCString()
+      return `<item><guid>g${i}</guid><pubDate>${date}</pubDate></item>`
+    }).join('')
+    mockFetchOk(`<rss version="2.0"><channel><title>t</title>${items}</channel></rss>`)
+    const entries = await fetchEntries('https://example.com/feed.xml')
+
+    expect(entries).toHaveLength(1000)
+    expect(entries[0].guid).toBe('g1199')
+    expect(entries.at(-1)?.guid).toBe('g200')
   })
 })

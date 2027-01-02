@@ -1,30 +1,51 @@
 import dns from 'dns/promises'
+import net from 'net'
 import { SSRFError } from './errors'
 
-const PRIVATE_IP_RANGES = [
-  // IPv4 loopback
-  /^127\./,
-  // RFC1918 Class A
-  /^10\./,
-  // RFC1918 Class B
-  /^172\.(1[6-9]|2[0-9]|3[01])\./,
-  // RFC1918 Class C
-  /^192\.168\./,
-  // Link-local
-  /^169\.254\./,
-  // CGNAT
-  /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./,
-  // IPv6 loopback
-  /^::1$/,
-  // IPv6 link-local
-  /^fe80:/i,
-  // IPv6 unique local
-  /^fc00:/i,
-  /^fd/i,
-]
+// 公開インターネットではない IPv4 の範囲
+const blockedV4 = new net.BlockList()
+for (const [address, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  blockedV4.addSubnet(address, prefix, 'ipv4')
+}
+
+// IPv6 はグローバルユニキャストだけを許可し、その中の特殊用途は除く。
+// IPv4-mapped (::ffff:0:0/96) や NAT64 はこの範囲外なので拒否される
+const globalV6 = new net.BlockList()
+globalV6.addSubnet('2000::', 3, 'ipv6')
+const blockedV6 = new net.BlockList()
+for (const [address, prefix] of [
+  ['2001::', 32],
+  ['2001:db8::', 32],
+  ['2002::', 16],
+  ['3fff::', 20],
+] as const) {
+  blockedV6.addSubnet(address, prefix, 'ipv6')
+}
 
 export function isPrivateIP(ip: string): boolean {
-  return PRIVATE_IP_RANGES.some((range) => range.test(ip))
+  switch (net.isIP(ip)) {
+    case 4:
+      return blockedV4.check(ip, 'ipv4')
+    case 6:
+      return !globalV6.check(ip, 'ipv6') || blockedV6.check(ip, 'ipv6')
+    default:
+      return true
+  }
 }
 
 export async function validateUrl(url: string): Promise<void> {
@@ -43,8 +64,15 @@ export async function validateUrl(url: string): Promise<void> {
     throw new SSRFError('URL must be 2048 characters or less')
   }
 
+  // IPv6 リテラルの角括弧を外す
+  const hostname = parsedUrl.hostname.replace(/^\[|\]$/g, '')
+  if (net.isIP(hostname)) {
+    if (isPrivateIP(hostname)) throw new SSRFError('URL is not allowed')
+    return
+  }
+
   try {
-    const addresses = await dns.lookup(parsedUrl.hostname, { all: true })
+    const addresses = await dns.lookup(hostname, { all: true })
     for (const addr of addresses) {
       if (isPrivateIP(addr.address)) {
         throw new SSRFError('URL is not allowed')

@@ -1,7 +1,14 @@
-import Parser from 'rss-parser'
+import Parser from '@/domain/shared/rss-parser'
+import { iterateTags, stripTags } from '@/domain/shared/html'
+import { safeFetch, type SafeFetchResult } from '@/domain/shared/safe-fetch'
 import type { FetchedEntryData } from '@/domain/entry/entry'
 
 const FETCH_TIMEOUT_MS = 30_000
+const OG_TIMEOUT_MS = 5_000
+const MAX_FEED_BYTES = 3 * 1024 * 1024
+const MAX_OG_BYTES = 512 * 1024
+// 1 回の取得で取り込む件数。保持するのはフィードごとに 500 件なので余裕を持たせる
+const MAX_ITEMS_PER_FETCH = 1000
 
 type RSSItem = Parser.Item & {
   contentEncoded?: string
@@ -22,8 +29,7 @@ const parser = new Parser<Record<string, unknown>, RSSItem>({
 })
 
 function stripHtml(html: string): string {
-  return html
-    .replace(/<[^>]*>/g, '')
+  return stripTags(html)
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -35,8 +41,12 @@ function stripHtml(html: string): string {
 }
 
 function extractFirstImageUrl(html: string): string | null {
-  const match = html.match(/<img[^>]+src=["']([^"']+)["']/i)
-  return match?.[1] ?? null
+  for (const attributes of iterateTags(html, 'img')) {
+    // 遅延読み込みの data-src なども拾う。複数あれば後に書かれたものを使う
+    const src = [...attributes].filter(([name, value]) => name.endsWith('src') && value).at(-1)
+    if (src) return src[1]
+  }
+  return null
 }
 
 function decodeHtmlEntities(str: string): string {
@@ -48,41 +58,33 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#39;/g, "'")
 }
 
-function extractMetaContent(html: string, property: string): string | null {
-  // Match <meta property="..." content="..."> in either attribute order
-  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/:/g, ':')
-  const patterns = [
-    new RegExp(`<meta[^>]+property=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
-    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${escaped}["']`, 'i'),
-  ]
-  for (const pattern of patterns) {
-    const match = html.match(pattern)
-    if (match?.[1]) return decodeHtmlEntities(match[1])
+const OG_IMAGE_PROPERTIES = ['og:image', 'og:image:url', 'twitter:image', 'twitter:image:src']
+
+function extractOgImage(html: string): string | null {
+  const found = new Map<string, string>()
+  for (const attributes of iterateTags(html, 'meta')) {
+    const property = attributes.get('property')?.toLowerCase()
+    const content = attributes.get('content')
+    if (property && content && !found.has(property)) found.set(property, content)
   }
-  return null
+  const property = OG_IMAGE_PROPERTIES.find((p) => found.has(p))
+  // 抽出した値は HTML の部分文字列で、そのままだとページ全体がメモリに残るので複製する
+  return property ? Buffer.from(decodeHtmlEntities(found.get(property)!)).toString() : null
 }
 
 async function fetchOgImage(url: string): Promise<string | null> {
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 5_000)
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await safeFetch(url, {
+      timeoutMs: OG_TIMEOUT_MS,
+      maxBytes: MAX_OG_BYTES,
+      // meta は先頭側にあるので、大きなページは読めた範囲から抽出する
+      truncate: true,
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; RSSReader/1.0)',
         Accept: 'text/html',
       },
     })
-    clearTimeout(timeoutId)
-    if (!res.ok) return null
-    const html = await res.text()
-    return (
-      extractMetaContent(html, 'og:image') ??
-      extractMetaContent(html, 'og:image:url') ??
-      extractMetaContent(html, 'twitter:image') ??
-      extractMetaContent(html, 'twitter:image:src') ??
-      null
-    )
+    return res.ok ? extractOgImage(res.text) : null
   } catch {
     return null
   }
@@ -132,27 +134,29 @@ function extractImageUrl(item: RSSItem, rawContent: string | null, rawDescriptio
   return null
 }
 
-export async function fetchEntries(feedUrl: string): Promise<FetchedEntryData[]> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+// 件数が多いフィードは、公開日時が新しいものを残す（古い順に並べる配信もあるため）
+function limitItems(items: RSSItem[]): RSSItem[] {
+  if (items.length <= MAX_ITEMS_PER_FETCH) return items
+  const time = (item: RSSItem) => Date.parse(item.pubDate ?? '') || 0
+  return [...items].sort((a, b) => time(b) - time(a)).slice(0, MAX_ITEMS_PER_FETCH)
+}
 
-  let response: Response
+export async function fetchEntries(feedUrl: string): Promise<FetchedEntryData[]> {
+  let response: SafeFetchResult
   try {
-    response = await fetch(feedUrl, { signal: controller.signal })
+    response = await safeFetch(feedUrl, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_FEED_BYTES })
   } catch (err) {
     throw new Error(`Failed to fetch entries from ${feedUrl}: ${err}`)
-  } finally {
-    clearTimeout(timeoutId)
   }
 
   if (!response.ok) {
     throw new Error(`Failed to fetch entries: HTTP ${response.status}`)
   }
 
-  const text = await response.text()
+  const { text } = response
   const feed = await parser.parseString(text)
 
-  const entries: FetchedEntryData[] = (feed.items ?? []).map((item) => {
+  const entries: FetchedEntryData[] = limitItems(feed.items ?? []).map((item) => {
     const rawContent = item.contentEncoded ?? null
     const rawDescription = item.content ?? null
 

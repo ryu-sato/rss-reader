@@ -1,8 +1,10 @@
-import Parser from 'rss-parser'
+import Parser from '@/domain/shared/rss-parser'
+import { safeFetch, type SafeFetchResult } from '@/domain/shared/safe-fetch'
 import { FeedFetchError, InvalidFeedFormatError } from '@/domain/shared/errors'
 import type { FetchedFeedInfo } from './feed'
 
 const FETCH_TIMEOUT_MS = 30_000
+const MAX_FEED_BYTES = 3 * 1024 * 1024
 
 type FeedOutput = Parser.Output<Record<string, unknown>> & {
   icon?: string
@@ -15,23 +17,18 @@ const parser = new Parser<FeedOutput>({
 })
 
 export async function fetchFeed(url: string): Promise<FetchedFeedInfo> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
-
-  let response: Response
+  let response: SafeFetchResult
   try {
-    response = await fetch(url, { signal: controller.signal })
+    response = await safeFetch(url, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_FEED_BYTES })
   } catch {
     throw new FeedFetchError('Failed to fetch the feed URL')
-  } finally {
-    clearTimeout(timeoutId)
   }
 
   if (!response.ok) {
     throw new FeedFetchError('Failed to fetch the feed URL')
   }
 
-  const text = await response.text()
+  const { text } = response
 
   let feed: FeedOutput
   try {
