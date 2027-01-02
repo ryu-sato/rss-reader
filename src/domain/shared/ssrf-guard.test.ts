@@ -27,6 +27,17 @@ describe('isPrivateIP', () => {
     ['fe80::1'],
     ['fc00::1'],
     ['fd00::1'],
+    ['0.0.0.0'],
+    ['100.64.0.1'],
+    ['224.0.0.1'],
+    ['::'],
+    ['fc12::1'],
+    ['fe90::1'],
+    ['::ffff:127.0.0.1'],
+    ['::ffff:10.0.0.1'],
+    ['64:ff9b::7f00:1'],
+    ['2002:7f00:1::'],
+    ['not-an-ip'],
   ])('returns true for private IP: %s', (ip) => {
     expect(isPrivateIP(ip)).toBe(true)
   })
@@ -35,6 +46,7 @@ describe('isPrivateIP', () => {
     ['8.8.8.8'],
     ['1.1.1.1'],
     ['93.184.216.34'],
+    ['2606:4700:4700::1111'],
   ])('returns false for public IP: %s', (ip) => {
     expect(isPrivateIP(ip)).toBe(false)
   })

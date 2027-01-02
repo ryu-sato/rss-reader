@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fetchFeed } from './rss-fetcher'
 import { FeedFetchError, InvalidFeedFormatError } from '@/domain/shared/errors'
+import { safeFetch } from '@/domain/shared/safe-fetch'
+
+vi.mock('@/domain/shared/safe-fetch')
 
 const RSS_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
@@ -33,14 +36,11 @@ const RSS_NO_DESCRIPTION = `<?xml version="1.0" encoding="UTF-8"?>
 </rss>`
 
 function mockFetchOk(body: string) {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-    ok: true,
-    text: () => Promise.resolve(body),
-  }))
+  vi.mocked(safeFetch).mockResolvedValue({ ok: true, status: 200, text: body })
 }
 
 beforeEach(() => {
-  vi.restoreAllMocks()
+  vi.resetAllMocks()
 })
 
 describe('fetchFeed', () => {
@@ -60,19 +60,19 @@ describe('fetchFeed', () => {
   })
 
   it('throws FeedFetchError on network error', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')))
+    vi.mocked(safeFetch).mockRejectedValue(new Error('Network error'))
     await expect(fetchFeed('https://example.com/feed')).rejects.toThrow(FeedFetchError)
   })
 
   it('throws FeedFetchError on AbortError (timeout)', async () => {
     const abortError = new Error('Aborted')
     abortError.name = 'AbortError'
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortError))
+    vi.mocked(safeFetch).mockRejectedValue(abortError)
     await expect(fetchFeed('https://example.com/feed')).rejects.toThrow(FeedFetchError)
   })
 
   it('throws FeedFetchError on non-ok response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    vi.mocked(safeFetch).mockResolvedValue({ ok: false, status: 404, text: '' })
     await expect(fetchFeed('https://example.com/feed')).rejects.toThrow(FeedFetchError)
   })
 

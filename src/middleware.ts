@@ -64,6 +64,8 @@ export async function middleware(request: NextRequest) {
   return NextResponse.next()
 }
 
+// /api/auth/ は認証不要。middleware を通すと本文が丸ごと保持されるので対象から外し、
+// 本文サイズは route handler で制限する
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|icons|favicon.ico|sw.js|manifest.json|manifest.webmanifest).*)"],
+  matcher: ["/((?!api/auth/|_next/static|_next/image|icons|favicon.ico|sw.js|manifest.json|manifest.webmanifest).*)"],
 }
